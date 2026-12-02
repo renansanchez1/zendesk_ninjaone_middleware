@@ -1,7 +1,7 @@
 {
   "name": "ninja-zendesk-middleware",
-  "version": "1.0.0",
-  "description": "Middleware de polling que sincroniza dispositivos do NinjaOne com a gestão de ativos (ITAM) da Zendesk",
+  "version": "2.0.0",
+  "description": "Sincroniza dispositivos do NinjaOne com a gestao de ativos (ITAM) nativa da Zendesk",
   "type": "module",
   "main": "src/index.js",
   "scripts": {
@@ -9,7 +9,7 @@
     "sync:once": "node src/index.js --once"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
     "dotenv": "^16.4.5",

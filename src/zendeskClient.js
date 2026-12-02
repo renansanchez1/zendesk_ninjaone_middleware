@@ -1,20 +1,47 @@
 import { config } from './config.js';
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const norm = (s) =>
+  String(s ?? '')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .trim()
+    .toLowerCase();
+
+const ITAM = '/api/v2/it_asset_management';
+// Campos numericos em GB: em campo de texto vao como "16 GB".
+const GB_KEYS = new Set(['storage_capacity', 'free_storage', 'ram_total']);
+
+// Campos "padrao" do ativo (vao na raiz do JSON). O resto vai em custom_field_values.
+export const STANDARD_KEYS = new Set([
+  'name', 'asset_tag', 'asset_type_id', 'status_id', 'location_id', 'organization_id',
+  'user_id', 'manufacturer', 'model', 'serial_number', 'purchase_date', 'purchase_cost',
+  'vendor', 'warranty_expiration', 'notes', 'external_id',
+]);
+
 /**
- * Cliente da API da Zendesk para objetos personalizados (gestao de ativos / ITAM).
- * Faz upsert por external_id: procura o registro pelo external_id e cria ou atualiza.
+ * Cliente da gestao de ativos (ITAM) nativa da Zendesk.
+ * Docs: https://developer.zendesk.com/api-reference/it-asset-management/assets/
  */
 class ZendeskClient {
   constructor() {
-    this.objectKey = config.zendesk.assetObjectKey;
-    const creds = Buffer.from(
-      `${config.zendesk.email}/token:${config.zendesk.apiToken}`
-    ).toString('base64');
+    const creds = Buffer.from(`${config.zendesk.email}/token:${config.zendesk.apiToken}`).toString('base64');
     this.authHeader = `Basic ${creds}`;
+    this.fieldsByType = new Map(); // asset_type_id -> Map(key -> field)
+    this.userCache = new Map(); // email -> { id, at }
+    this.orgCache = new Map(); // nome -> { id, at }
+    this.warned = new Set();
   }
 
-  async request(path, { method = 'GET', body } = {}) {
-    const res = await fetch(`${config.zendesk.baseUrl}${path}`, {
+  warnOnce(key, msg) {
+    if (this.warned.has(key)) return;
+    this.warned.add(key);
+    console.warn(msg);
+  }
+
+  async request(path, { method = 'GET', body } = {}, attempt = 0) {
+    const url = path.startsWith('http') ? path : `${config.zendesk.baseUrl}${path}`;
+    const res = await fetch(url, {
       method,
       headers: {
         Authorization: this.authHeader,
@@ -24,13 +51,11 @@ class ZendeskClient {
       body: body ? JSON.stringify(body) : undefined,
     });
 
-    if (res.status === 429) {
-      // Rate limit: respeita o Retry-After e tenta de novo uma vez.
-      const wait = Number(res.headers.get('retry-after') || 10) * 1000;
-      await new Promise((r) => setTimeout(r, wait));
-      return this.request(path, { method, body });
+    if ((res.status === 429 || res.status >= 500) && attempt < 5) {
+      const wait = Number(res.headers.get('retry-after') || 5 * (attempt + 1)) * 1000;
+      await sleep(wait);
+      return this.request(path, { method, body }, attempt + 1);
     }
-
     if (!res.ok) {
       throw new Error(`Zendesk ${method} ${path} falhou (${res.status}): ${await res.text()}`);
     }
@@ -38,34 +63,172 @@ class ZendeskClient {
     return res.json();
   }
 
-  async findByExternalId(externalId) {
-    const path = `/api/v2/custom_objects/${this.objectKey}/records?external_ids=${encodeURIComponent(externalId)}`;
-    const data = await this.request(path);
-    return data?.custom_object_records?.[0] || null;
+  /** Percorre endpoints ITAM com paginacao por cursor (links.next). */
+  async listAll(path, key) {
+    const out = [];
+    let next = `${path}${path.includes('?') ? '&' : '?'}page[size]=100`;
+    while (next) {
+      const data = await this.request(next);
+      const items = data?.[key] ?? Object.values(data || {}).find(Array.isArray) ?? [];
+      out.push(...items);
+      next = data?.meta?.has_more && data?.links?.next ? data.links.next : null;
+    }
+    return out;
   }
 
-  async createRecord(record) {
-    const path = `/api/v2/custom_objects/${this.objectKey}/records`;
-    return this.request(path, { method: 'POST', body: { custom_object_record: record } });
+  // ---------- Metadados (tipos, status, campos, locais) ----------
+
+  async loadMetadata() {
+    const [types, statuses, locations] = await Promise.all([
+      this.listAll(`${ITAM}/asset_types`, 'asset_types'),
+      this.listAll(`${ITAM}/statuses`, 'statuses'),
+      this.listAll(`${ITAM}/locations`, 'locations').catch(() => []),
+    ]);
+
+    const findType = (wanted) => {
+      if (!wanted) return null;
+      const w = norm(wanted);
+      return types.find((t) => t.id === wanted || norm(t.name) === w || norm(t.raw_name) === w) || null;
+    };
+
+    this.assetType = findType(config.zendesk.assetType);
+    if (!this.assetType) {
+      throw new Error(
+        `Tipo de ativo "${config.zendesk.assetType}" nao encontrado. Tipos disponiveis: ${types
+          .map((t) => `${t.name} (${t.id})`)
+          .join(', ')}`
+      );
+    }
+    this.mobileAssetType = findType(config.zendesk.mobileAssetType);
+
+    // Status usado so na criacao.
+    const wantedStatus = config.zendesk.statusOnCreate;
+    const preferred = ['em uso', 'in use', 'implantado', 'deployed', 'ativo', 'active'];
+    this.statusOnCreate =
+      (wantedStatus && statuses.find((s) => s.id === wantedStatus || norm(s.name) === norm(wantedStatus))) ||
+      statuses.find((s) => preferred.includes(norm(s.name))) ||
+      statuses[0];
+    if (!this.statusOnCreate) throw new Error('Nenhum status de ativo encontrado na Zendesk.');
+
+    this.locationsByName = new Map(locations.map((l) => [norm(l.name), l.id]));
+
+    for (const t of [this.assetType, this.mobileAssetType].filter(Boolean)) {
+      const fields = await this.listAll(`${ITAM}/asset_types/${t.id}/fields`, 'fields');
+      this.fieldsByType.set(t.id, new Map(fields.filter((f) => f.active !== false).map((f) => [f.key, f])));
+    }
+
+    console.log(
+      `[zendesk] tipo: ${this.assetType.name}${this.mobileAssetType ? ` | moveis: ${this.mobileAssetType.name}` : ''} | status na criacao: ${this.statusOnCreate.name} | locais: ${locations.length}`
+    );
   }
 
-  async updateRecord(id, record) {
-    const path = `/api/v2/custom_objects/${this.objectKey}/records/${id}`;
-    return this.request(path, { method: 'PATCH', body: { custom_object_record: record } });
+  /** Converte o valor para o formato que o tipo do campo espera. */
+  coerce(field, value) {
+    if (value === null || value === undefined || value === '') return undefined;
+    const type = field.type;
+    const options = field.custom_field_options || field.options || [];
+
+    if (type === 'checkbox') return Boolean(value);
+    if (type === 'integer') {
+      const n = Math.round(Number(value));
+      return Number.isFinite(n) ? n : undefined;
+    }
+    if (type === 'decimal') {
+      const n = Number(value);
+      return Number.isFinite(n) ? Math.round(n * 100) / 100 : undefined;
+    }
+    if (type === 'date') return String(value).slice(0, 10);
+    if (type === 'dropdown' || type === 'tagger' || type === 'multiselect') {
+      const candidates = typeof value === 'boolean' ? (value ? ['yes', 'sim', 'true'] : ['no', 'nao', 'false']) : [value];
+      for (const c of candidates) {
+        const opt = options.find((o) => norm(o.value) === norm(c) || norm(o.name) === norm(c) || norm(o.raw_name) === norm(c));
+        if (opt) return type === 'multiselect' ? [opt.value] : opt.value;
+      }
+      this.warnOnce(`opt:${field.key}:${value}`, `[zendesk] campo "${field.key}": valor "${value}" nao existe nas opcoes do dropdown; ignorado.`);
+      return undefined;
+    }
+    if (typeof value === 'boolean') return value ? 'Sim' : 'Não';
+    if (typeof value === 'number' && GB_KEYS.has(field.key)) return `${value} GB`;
+    return String(value);
   }
 
   /**
-   * Cria ou atualiza o ativo pelo external_id.
-   * Retorna 'created' ou 'updated' para log.
+   * Monta o payload final: separa campos padrao x personalizados, descarta chaves
+   * que nao existem no tipo de ativo e converte os tipos.
    */
-  async upsertAsset(record) {
-    const existing = await this.findByExternalId(record.external_id);
-    if (existing) {
-      await this.updateRecord(existing.id, record);
-      return 'updated';
+  buildPayload(assetTypeId, data) {
+    const fields = this.fieldsByType.get(assetTypeId) || new Map();
+    const asset = {};
+    const custom = {};
+
+    for (const [key, value] of Object.entries(data)) {
+      if (value === null || value === undefined || value === '') continue;
+      if (STANDARD_KEYS.has(key)) {
+        asset[key] = value;
+        continue;
+      }
+      const field = fields.get(key);
+      if (!field) {
+        this.warnOnce(`missing:${assetTypeId}:${key}`, `[zendesk] campo "${key}" nao existe no tipo de ativo; ignorado (crie-o se quiser esse dado).`);
+        continue;
+      }
+      const v = this.coerce(field, value);
+      if (v !== undefined) custom[key] = v;
     }
-    await this.createRecord(record);
-    return 'created';
+    if (Object.keys(custom).length) asset.custom_field_values = custom;
+    return asset;
+  }
+
+  // ---------- Usuarios / organizacoes / locais ----------
+
+  async findUserIdByEmail(email) {
+    if (!email) return null;
+    const key = email.toLowerCase();
+    const hit = this.userCache.get(key);
+    if (hit && Date.now() - hit.at < 3_600_000) return hit.id;
+    const data = await this.request(`/api/v2/users/search?query=${encodeURIComponent(`email:${key}`)}`);
+    const user = (data?.users || []).find((u) => u.email?.toLowerCase() === key);
+    const id = user?.id ?? null;
+    this.userCache.set(key, { id, at: Date.now() });
+    return id;
+  }
+
+  async findOrgIdByName(name) {
+    if (!name) return null;
+    const key = norm(name);
+    const hit = this.orgCache.get(key);
+    if (hit && Date.now() - hit.at < 3_600_000) return hit.id;
+    let id = null;
+    try {
+      const data = await this.request(`/api/v2/organizations/search?name=${encodeURIComponent(name)}`);
+      id = (data?.organizations || []).find((o) => norm(o.name) === key)?.id ?? null;
+    } catch {
+      id = null;
+    }
+    this.orgCache.set(key, { id, at: Date.now() });
+    return id;
+  }
+
+  findLocationIdByName(name) {
+    return name ? this.locationsByName?.get(norm(name)) ?? null : null;
+  }
+
+  // ---------- Ativos ----------
+
+  /** Mapa external_id -> asset de todos os ativos que vieram do Ninja. */
+  async getNinjaAssetsByExternalId() {
+    const assets = await this.listAll(`${ITAM}/assets`, 'assets');
+    const map = new Map();
+    for (const a of assets) if (a.external_id?.startsWith('ninja-')) map.set(a.external_id, a);
+    return map;
+  }
+
+  createAsset(asset) {
+    return this.request(`${ITAM}/assets`, { method: 'POST', body: { asset } });
+  }
+
+  updateAsset(id, asset) {
+    return this.request(`${ITAM}/assets/${id}`, { method: 'PATCH', body: { asset } });
   }
 }
 

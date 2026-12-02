@@ -8,28 +8,52 @@ function required(name) {
   return value.trim();
 }
 
+function optional(name, fallback = '') {
+  const value = process.env[name];
+  return value && value.trim() ? value.trim() : fallback;
+}
+
+function list(name) {
+  return optional(name)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 export const config = {
   ninja: {
-    instance: process.env.NINJA_INSTANCE?.trim() || 'us2',
+    // Instancia regional (us2, app, eu, ca, oc...). Base: https://{instance}.ninjarmm.com
+    instance: optional('NINJA_INSTANCE', 'us2'),
     get baseUrl() {
       return `https://${this.instance}.ninjarmm.com`;
     },
     clientId: required('NINJA_CLIENT_ID'),
     clientSecret: required('NINJA_CLIENT_SECRET'),
-    scope: process.env.NINJA_SCOPE?.trim() || 'monitoring',
+    scope: optional('NINJA_SCOPE', 'monitoring'),
+    // Opcional: sincroniza so estas classes (ex.: WINDOWS_WORKSTATION,MAC,WINDOWS_SERVER). Vazio = todas.
+    nodeClasses: list('NINJA_NODE_CLASSES'),
   },
   zendesk: {
     subdomain: required('ZENDESK_SUBDOMAIN'),
     email: required('ZENDESK_EMAIL'),
     apiToken: required('ZENDESK_API_TOKEN'),
-    assetObjectKey: process.env.ZENDESK_ASSET_OBJECT_KEY?.trim() || 'asset',
     get baseUrl() {
       return `https://${this.subdomain}.zendesk.com`;
     },
+    // Tipo de ativo (nome ou ID) usado para computadores/servidores.
+    assetType: optional('ZENDESK_ASSET_TYPE', 'Hardware'),
+    // Tipo de ativo (nome ou ID) para celulares/tablets gerenciados pelo Ninja.
+    mobileAssetType: optional('ZENDESK_MOBILE_ASSET_TYPE', ''),
+    // Status (nome ou ID) aplicado so na CRIACAO do ativo. Depois o status fica com o time de TI.
+    statusOnCreate: optional('ZENDESK_STATUS_ON_CREATE', ''),
+    // Se o Ninja mostra o usuario como DOMINIO\joao, monta joao@<dominio> para achar o usuario na Zendesk.
+    userEmailDomain: optional('ZENDESK_USER_EMAIL_DOMAIN', ''),
   },
   sync: {
-    cron: process.env.SYNC_CRON?.trim() || '*/5 * * * *',
-    pageSize: Number(process.env.PAGE_SIZE) || 1000,
-    runOnStart: (process.env.RUN_ON_START?.trim() || 'true') === 'true',
+    cron: optional('SYNC_CRON', '*/15 * * * *'),
+    pageSize: Number(optional('PAGE_SIZE', '1000')) || 1000,
+    runOnStart: optional('RUN_ON_START', 'true') === 'true',
+    // true = so loga o que faria, sem gravar na Zendesk.
+    dryRun: optional('DRY_RUN', 'false') === 'true',
   },
 };
