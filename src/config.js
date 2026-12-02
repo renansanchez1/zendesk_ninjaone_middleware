@@ -35,8 +35,13 @@ export const config = {
   },
   zendesk: {
     subdomain: required('ZENDESK_SUBDOMAIN'),
-    email: required('ZENDESK_EMAIL'),
-    apiToken: required('ZENDESK_API_TOKEN'),
+    // Autenticacao OAuth (client credentials) — preferida.
+    clientId: optional('ZENDESK_CLIENT_ID'),
+    clientSecret: optional('ZENDESK_CLIENT_SECRET'),
+    oauthScope: optional('ZENDESK_OAUTH_SCOPE', 'read write'),
+    // Alternativa: token de API (email/token). Usado so se OAuth nao estiver configurado.
+    email: optional('ZENDESK_EMAIL'),
+    apiToken: optional('ZENDESK_API_TOKEN'),
     get baseUrl() {
       return `https://${this.subdomain}.zendesk.com`;
     },
@@ -57,3 +62,10 @@ export const config = {
     dryRun: optional('DRY_RUN', 'false') === 'true',
   },
 };
+
+const z = config.zendesk;
+if (!(z.clientId && z.clientSecret) && !(z.email && z.apiToken)) {
+  throw new Error(
+    'Configure a autenticacao da Zendesk: ZENDESK_CLIENT_ID + ZENDESK_CLIENT_SECRET (OAuth) ou ZENDESK_EMAIL + ZENDESK_API_TOKEN.'
+  );
+}

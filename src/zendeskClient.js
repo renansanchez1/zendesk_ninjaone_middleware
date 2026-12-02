@@ -25,8 +25,13 @@ export const STANDARD_KEYS = new Set([
  */
 class ZendeskClient {
   constructor() {
-    const creds = Buffer.from(`${config.zendesk.email}/token:${config.zendesk.apiToken}`).toString('base64');
-    this.authHeader = `Basic ${creds}`;
+    const z = config.zendesk;
+    this.useOAuth = Boolean(z.clientId && z.clientSecret);
+    this.basicAuth = this.useOAuth
+      ? null
+      : `Basic ${Buffer.from(`${z.email}/token:${z.apiToken}`).toString('base64')}`;
+    this.token = null;
+    this.tokenExpiresAt = 0;
     this.fieldsByType = new Map(); // asset_type_id -> Map(key -> field)
     this.userCache = new Map(); // email -> { id, at }
     this.orgCache = new Map(); // nome -> { id, at }
@@ -39,18 +44,55 @@ class ZendeskClient {
     console.warn(msg);
   }
 
+  /** OAuth client credentials: POST /oauth/tokens, token cacheado e renovado. */
+  async getAuthHeader() {
+    if (!this.useOAuth) return this.basicAuth;
+    if (this.token && Date.now() < this.tokenExpiresAt - 60_000) return `Bearer ${this.token}`;
+    // Chamadas simultaneas compartilham o mesmo pedido de token.
+    this.tokenPromise ??= this.fetchToken().finally(() => (this.tokenPromise = null));
+    await this.tokenPromise;
+    return `Bearer ${this.token}`;
+  }
+
+  async fetchToken() {
+    const z = config.zendesk;
+    const res = await fetch(`${z.baseUrl}/oauth/tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        grant_type: 'client_credentials',
+        client_id: z.clientId,
+        client_secret: z.clientSecret,
+        scope: z.oauthScope,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(
+        `Zendesk OAuth falhou (${res.status}): ${await res.text()} — confira ZENDESK_CLIENT_ID (o "Identificador" do cliente), o segredo e se o cliente e do tipo Confidencial.`
+      );
+    }
+    const data = await res.json();
+    this.token = data.access_token;
+    // Se a Zendesk nao informar validade, renova a cada 1h por seguranca.
+    this.tokenExpiresAt = Date.now() + (Number(data.expires_in) || 3600) * 1000;
+  }
+
   async request(path, { method = 'GET', body } = {}, attempt = 0) {
     const url = path.startsWith('http') ? path : `${config.zendesk.baseUrl}${path}`;
     const res = await fetch(url, {
       method,
       headers: {
-        Authorization: this.authHeader,
+        Authorization: await this.getAuthHeader(),
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
       body: body ? JSON.stringify(body) : undefined,
     });
 
+    if (res.status === 401 && this.useOAuth && attempt < 1) {
+      this.token = null; // token expirou/revogado: pega outro e tenta de novo
+      return this.request(path, { method, body }, attempt + 1);
+    }
     if ((res.status === 429 || res.status >= 500) && attempt < 5) {
       const wait = Number(res.headers.get('retry-after') || 5 * (attempt + 1)) * 1000;
       await sleep(wait);
