@@ -162,9 +162,24 @@ class ZendeskClient {
 
     this.locationsByName = new Map(locations.map((l) => [norm(l.name), l.id]));
 
+    // Junta os campos do tipo + dos tipos "pai" (ex.: campos globais criados no tipo raiz).
+    const byId = new Map(types.map((t) => [t.id, t]));
+    const fieldCache = new Map();
+    const fieldsOf = async (id) => {
+      if (!fieldCache.has(id)) {
+        fieldCache.set(id, await this.listAll(`${ITAM}/asset_types/${id}/fields`, 'fields').catch(() => []));
+      }
+      return fieldCache.get(id);
+    };
     for (const t of [this.assetType, this.mobileAssetType].filter(Boolean)) {
-      const fields = await this.listAll(`${ITAM}/asset_types/${t.id}/fields`, 'fields');
-      this.fieldsByType.set(t.id, new Map(fields.filter((f) => f.active !== false).map((f) => [f.key, f])));
+      const merged = new Map();
+      const chain = [];
+      for (let cur = t; cur && !chain.includes(cur.id); cur = byId.get(cur.parent_id)) chain.push(cur.id);
+      for (const id of chain.reverse()) {
+        for (const f of await fieldsOf(id)) if (f.active !== false && f.key) merged.set(f.key, f);
+      }
+      this.fieldsByType.set(t.id, merged);
+      console.log(`[zendesk] campos disponiveis em ${t.name}: ${[...merged.keys()].join(', ')}`);
     }
 
     console.log(
