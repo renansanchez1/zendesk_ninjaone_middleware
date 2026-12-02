@@ -105,15 +105,23 @@ class ZendeskClient {
     return res.json();
   }
 
-  /** Percorre endpoints ITAM com paginacao por cursor (links.next). */
+  /**
+   * Lista endpoints ITAM. Nem todos aceitam page[size] (asset_types da 400),
+   * entao a 1a chamada vai sem parametro de pagina e seguimos o "proximo"
+   * que a resposta trouxer: links.next (cursor) ou next_page (offset).
+   */
   async listAll(path, key) {
     const out = [];
-    let next = `${path}${path.includes('?') ? '&' : '?'}page[size]=100`;
-    while (next) {
+    const seen = new Set();
+    let next = path;
+    while (next && !seen.has(next)) {
+      seen.add(next);
       const data = await this.request(next);
       const items = data?.[key] ?? Object.values(data || {}).find(Array.isArray) ?? [];
       out.push(...items);
-      next = data?.meta?.has_more && data?.links?.next ? data.links.next : null;
+      if (data?.meta?.has_more && data?.links?.next) next = data.links.next;
+      else if (data?.next_page) next = data.next_page;
+      else next = null;
     }
     return out;
   }

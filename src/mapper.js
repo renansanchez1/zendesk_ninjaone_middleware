@@ -82,6 +82,9 @@ export function buildAssetData(device, ctx) {
   const system = device.system || {};
   const logged = loggedOn.get(device.id);
 
+  // Dispositivo com agente reporta contato/SO; o "nao gerenciado" (cadastro manual) nao.
+  const hasAgent = Boolean(device.lastContact || os.name) && !/UNMANAGED/i.test(device.nodeClass || '');
+
   const name = device.displayName || device.systemName || device.dnsName || `device-${device.id}`;
 
   const vols = Array.isArray(device.volumes) ? device.volumes.filter((v) => Number(v.capacity) > 0) : [];
@@ -112,14 +115,14 @@ export function buildAssetData(device, ctx) {
     enrollment_status: device.approvalStatus || null, // APPROVED / PENDING no Ninja
     udid: device.uid || null,
     encryption_status: encryptionStatus(device),
-    managed: true, // se esta no Ninja, esta gerenciado
+    managed: hasAgent, // com agente = gerenciado; cadastro manual = nao
     cpu_type: cpu,
     ram_total: gb(ramBytes),
     firmware_version: bios.smBiosVersion || bios.version || null,
     last_sign_in_timestamp: toIso(logged?.logonTime),
 
     // ----- campos extras (opcionais: so sao enviados se voce cria-los na Zendesk) -----
-    agent_status: device.offline ? 'Offline' : 'Online',
+    agent_status: hasAgent ? (device.offline ? 'Offline' : 'Online') : 'Sem agente',
     device_class: device.nodeClass || null,
     last_logged_in_user: logged?.userName || device.lastLoggedInUser || null,
     ninja_url: `${ninjaBaseUrl}/#/deviceDashboard/${device.id}/overview`,
