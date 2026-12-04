@@ -30,7 +30,7 @@ const first = (obj, keys) => {
 /** Normaliza uma relacao para { a, b, name }. */
 function readRelation(r) {
   const a = first(r, [
-    'entityId', 'sourceEntityId', 'fromEntityId', 'parentEntityId', 'nodeId', 'deviceId',
+    'entityId', '__entityId', 'sourceEntityId', 'fromEntityId', 'parentEntityId', 'nodeId', 'deviceId',
     'source.id', 'from.id', 'parent.id', 'entity.id',
   ]);
   const b = first(r, [
@@ -73,6 +73,8 @@ export function readItamFields(cf) {
     return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
   };
   return {
+    manufacturer: get('ninjaOneITAMManufacturer', 'manufacturer'),
+    model: get('ninjaOneITAMModel', 'model'),
     serial_number: get('itamAssetSerialNumber', 'assetSerialNumber'),
     asset_tag: get('itamAssetId', 'assetId'),
     purchase_date: date(get('itamAssetPurchaseDate', 'purchaseDate')),

@@ -64,7 +64,8 @@ export const config = {
     peripherals: optional('SYNC_PERIPHERALS', 'true') === 'true',
     // Numero de patrimonio gravado no Ninja (campo personalizado) por funcao do dispositivo.
     patrimonio: optional('PATRIMONIO', 'true') === 'true',
-    patrimonioField: optional('PATRIMONIO_FIELD', 'num_patrimonio'),
+    // "Nome do campo" no Ninja (o que a API usa), nao o rotulo. Na Zendesk a chave e num_patrimonio.
+    patrimonioField: optional('PATRIMONIO_FIELD', 'numpatrimonio'),
     // Funcao no Ninja = prefixo, separados por virgula.
     patrimonioPrefixes: optional('PATRIMONIO_PREFIXES', 'Monitor=MON,Keyboard=TEC,Headset=HEA'),
     patrimonioDigits: Number(optional('PATRIMONIO_DIGITS', '3')) || 3,

@@ -32,7 +32,7 @@ async function loadPeripheralContext(devices) {
   if (!config.sync.peripherals) return empty;
   try {
     const byId = new Map(devices.map((d) => [d.id, d]));
-    const relations = await ninja.getAssetRelationships();
+    const relations = await ninja.getAssetRelationships(devices.filter(isUnmanaged).map((d) => d.id));
     if (!loggedSample) {
       loggedSample = true;
       console.log(`[debug] exemplo de relacao do Ninja: ${JSON.stringify(relations[0] ?? null).slice(0, 800)}`);
@@ -109,9 +109,9 @@ export async function runSync() {
     // Lista de perifericos de cada PC, ja com numero de patrimonio (campo "perifericos" do PC).
     const peripheralLists = buildPeripheralLists(parentOf, byId, roles, patrimonio);
 
-    const upsert = async (typeId, data, deviceId) => {
+    const upsertOnce = async (typeId, data, deviceId, strict) => {
       const current = existing.get(data.external_id);
-      const payload = await zendesk.buildPayload(current?.asset_type_id || typeId, data);
+      const payload = await zendesk.buildPayload(current?.asset_type_id || typeId, data, { strict });
       if (current) {
         zendeskIdByDevice.set(deviceId, current.id);
         const changes = diff(current, payload);
@@ -128,6 +128,17 @@ export async function runSync() {
         if (res?.asset?.id) zendeskIdByDevice.set(deviceId, res.asset.id);
       }
       return created++;
+    };
+
+    // Se a Zendesk recusar algum campo global neste tipo, reenvia so com os campos do tipo.
+    const upsert = async (typeId, data, deviceId) => {
+      try {
+        return await upsertOnce(typeId, data, deviceId, false);
+      } catch (err) {
+        if (err.status !== 400 && err.status !== 422) throw err;
+        console.warn(`[zendesk] ${data.name}: campos recusados (${err.message.slice(0, 200)}); reenviando so com os campos do tipo.`);
+        return upsertOnce(typeId, data, deviceId, true);
+      }
     };
 
     // 1) PCs, notebooks, servidores, celulares

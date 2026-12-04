@@ -89,6 +89,12 @@ export async function assignPatrimonio(devices, roles, cfCache) {
         );
         break; // nao adianta tentar os outros neste ciclo
       }
+      if (err.status === 404 && /FIELD_NOT_FOUND/.test(err.message)) {
+        console.error(
+          `[patrimonio] ${label}: campo "${field}" nao existe para este dispositivo no Ninja. Confira o "Nome do campo" (PATRIMONIO_FIELD) e se o campo esta disponivel para a funcao dele (${roles.get(d.nodeRoleId) || '?'}).`
+        );
+        continue;
+      }
       console.error(`[patrimonio] falha ao numerar ${label}: ${err.message}`);
     }
   }

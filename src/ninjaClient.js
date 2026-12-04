@@ -149,12 +149,34 @@ class NinjaClient {
 
   /**
    * Relacoes de ativos do ITAM (ex.: monitor "Part of" PC).
-   * Docs: API publica v2 -> "Asset Relationships".
+   * GET /v2/itam/asset-relationship/relations (todas). Se nao estiver disponivel,
+   * busca por dispositivo: /v2/itam/asset-relationship/{entityType}/{id}/relations.
    */
-  async getAssetRelationships() {
-    const data = await this.request('/v2/itam/asset-relationship');
-    if (Array.isArray(data)) return data;
-    return data?.results || data?.relationships || data?.relations || Object.values(data || {}).find(Array.isArray) || [];
+  async getAssetRelationships(deviceIds = []) {
+    const toList = (data) =>
+      Array.isArray(data)
+        ? data
+        : data?.results || data?.relationships || data?.relations || Object.values(data || {}).find(Array.isArray) || [];
+    try {
+      return toList(await this.request('/v2/itam/asset-relationship/relations'));
+    } catch (err) {
+      if (!deviceIds.length) throw err;
+      console.warn(`[ninja] lista geral de relacoes falhou (${err.status}); buscando por dispositivo.`);
+    }
+    const all = [];
+    for (const id of deviceIds) {
+      for (const entityType of ['NODE', 'DEVICE']) {
+        try {
+          const rows = toList(await this.request(`/v2/itam/asset-relationship/${entityType}/${id}/relations`));
+          // garante que o dispositivo consultado aparece na relacao
+          all.push(...rows.map((r) => ({ __entityId: id, ...r })));
+          break;
+        } catch (err) {
+          if (err.status !== 404 && err.status !== 400) throw err;
+        }
+      }
+    }
+    return all;
   }
 
   /** Campos do dispositivo (inclui campos de ativo do ITAM, ex.: itamAssetSerialNumber). */

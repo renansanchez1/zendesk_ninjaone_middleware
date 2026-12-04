@@ -99,7 +99,9 @@ class ZendeskClient {
       return this.request(path, { method, body }, attempt + 1);
     }
     if (!res.ok) {
-      throw new Error(`Zendesk ${method} ${path} falhou (${res.status}): ${await res.text()}`);
+      const err = new Error(`Zendesk ${method} ${path} falhou (${res.status}): ${await res.text()}`);
+      err.status = res.status;
+      throw err;
     }
     if (res.status === 204) return null;
     return res.json();
@@ -166,6 +168,7 @@ class ZendeskClient {
     this.typesById = new Map(types.map((t) => [t.id, t]));
     this.findType = findType;
     this.fieldsByType = new Map();
+    this.allFields = null;
     this.peripheralType = findType(config.zendesk.peripheralAssetType);
 
     for (const t of [this.assetType, this.mobileAssetType].filter(Boolean)) {
@@ -181,18 +184,28 @@ class ZendeskClient {
    * Campos de um tipo de ativo, somando os dos tipos "pai"
    * (ex.: campos globais do tipo raiz + Hardware + Monitor).
    */
-  async ensureFields(typeId) {
-    if (this.fieldsByType.has(typeId)) return this.fieldsByType.get(typeId);
+  async ensureFields(typeId, { strict = false } = {}) {
+    const cacheKey = strict ? `${typeId}:strict` : typeId;
+    if (this.fieldsByType.has(cacheKey)) return this.fieldsByType.get(cacheKey);
+
+    const merged = new Map();
+    // Campos "Todos" (asset_type_ids: all) nao vem na lista do tipo: pega a lista geral.
+    if (!strict) {
+      this.allFields ??= await this.listAll(`${ITAM}/fields`, 'fields').catch((e) => {
+        console.warn(`[zendesk] lista geral de campos indisponivel: ${e.message}`);
+        return [];
+      });
+      for (const f of this.allFields) if (f.active !== false && f.key) merged.set(f.key, f);
+    }
     const chain = [];
     for (let cur = this.typesById.get(typeId); cur && !chain.includes(cur.id); cur = this.typesById.get(cur.parent_id)) {
       chain.push(cur.id);
     }
-    const merged = new Map();
     for (const id of chain.reverse()) {
       const fields = await this.listAll(`${ITAM}/asset_types/${id}/fields`, 'fields').catch(() => []);
       for (const f of fields) if (f.active !== false && f.key) merged.set(f.key, f);
     }
-    this.fieldsByType.set(typeId, merged);
+    this.fieldsByType.set(cacheKey, merged);
     return merged;
   }
 
@@ -259,8 +272,8 @@ class ZendeskClient {
    * Monta o payload final: separa campos padrao x personalizados, descarta chaves
    * que nao existem no tipo de ativo e converte os tipos.
    */
-  async buildPayload(assetTypeId, data) {
-    const fields = await this.ensureFields(assetTypeId);
+  async buildPayload(assetTypeId, data, { strict = false } = {}) {
+    const fields = await this.ensureFields(assetTypeId, { strict });
     const asset = {};
     const custom = {};
 
