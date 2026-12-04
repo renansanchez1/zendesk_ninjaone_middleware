@@ -49,6 +49,8 @@ export const config = {
     assetType: optional('ZENDESK_ASSET_TYPE', 'Hardware'),
     // Tipo de ativo (nome ou ID) para celulares/tablets gerenciados pelo Ninja.
     mobileAssetType: optional('ZENDESK_MOBILE_ASSET_TYPE', ''),
+    // Tipo (nome ou ID) para perifericos sem tipo proprio (ex.: Periferico). Vazio = tipo principal.
+    peripheralAssetType: optional('ZENDESK_PERIPHERAL_ASSET_TYPE', ''),
     // Status (nome ou ID) aplicado so na CRIACAO do ativo. Depois o status fica com o time de TI.
     statusOnCreate: optional('ZENDESK_STATUS_ON_CREATE', ''),
     // Se o Ninja mostra o usuario como DOMINIO\joao, monta joao@<dominio> para achar o usuario na Zendesk.
@@ -58,7 +60,15 @@ export const config = {
     cron: optional('SYNC_CRON', '*/15 * * * *'),
     pageSize: Number(optional('PAGE_SIZE', '1000')) || 1000,
     runOnStart: optional('RUN_ON_START', 'true') === 'true',
-    // true = so loga o que faria, sem gravar na Zendesk.
+    // Sincroniza os perifericos (monitor, headset...) vinculados aos PCs no ITAM do Ninja.
+    peripherals: optional('SYNC_PERIPHERALS', 'true') === 'true',
+    // Numero de patrimonio gravado no Ninja (campo personalizado) por funcao do dispositivo.
+    patrimonio: optional('PATRIMONIO', 'true') === 'true',
+    patrimonioField: optional('PATRIMONIO_FIELD', 'num_patrimonio'),
+    // Funcao no Ninja = prefixo, separados por virgula.
+    patrimonioPrefixes: optional('PATRIMONIO_PREFIXES', 'Monitor=MON,Keyboard=TEC,Headset=HEA'),
+    patrimonioDigits: Number(optional('PATRIMONIO_DIGITS', '3')) || 3,
+    // true = so loga o que faria, sem gravar na Zendesk nem no Ninja.
     dryRun: optional('DRY_RUN', 'false') === 'true',
   },
 };

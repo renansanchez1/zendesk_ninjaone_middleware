@@ -6,7 +6,8 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "sync:once": "node src/index.js --once"
+    "sync:once": "node src/index.js --once",
+    "inspect": "node src/inspect.js"
   },
   "engines": {
     "node": ">=20"

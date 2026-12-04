@@ -42,7 +42,7 @@ class NinjaClient {
     return this.token;
   }
 
-  async request(path, params = {}, attempt = 0) {
+  async request(path, params = {}, attempt = 0, { method = 'GET', body } = {}) {
     const url = new URL(`${config.ninja.baseUrl}${path}`);
     for (const [key, value] of Object.entries(params)) {
       if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, value);
@@ -50,18 +50,32 @@ class NinjaClient {
 
     const token = await this.getToken();
     const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
     });
 
     if (res.status === 401) this.token = null; // forca renovar o token na nova tentativa
     if ((res.status === 401 || res.status === 429 || res.status >= 500) && attempt < 3) {
       await sleep(res.status === 429 ? 5000 * (attempt + 1) : 1000);
-      return this.request(path, params, attempt + 1);
+      return this.request(path, params, attempt + 1, { method, body });
     }
     if (!res.ok) {
-      throw new Error(`NinjaOne ${path} falhou (${res.status}): ${await res.text()}`);
+      const err = new Error(`NinjaOne ${method} ${path} falhou (${res.status}): ${await res.text()}`);
+      err.status = res.status;
+      throw err;
     }
-    return res.json();
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
+  }
+
+  /** Grava campos personalizados do dispositivo. Exige escopo "management". */
+  updateDeviceCustomFields(deviceId, fields) {
+    return this.request(`/v2/device/${deviceId}/custom-fields`, {}, 0, { method: 'PATCH', body: fields });
   }
 
   /** Todos os devices com detalhe (SO, hardware, volumes, ultimo usuario...). */
@@ -124,6 +138,28 @@ class NinjaClient {
 
   getLoggedOnUsers() {
     return this.queryAll('/v2/queries/logged-on-users');
+  }
+
+  /** Funcoes (roles) de dispositivo: id -> nome (ex.: "Monitor", "Headset"). */
+  async getRolesMap() {
+    const roles = await this.request('/v2/roles');
+    const list = Array.isArray(roles) ? roles : roles?.roles || roles?.results || [];
+    return new Map(list.map((r) => [r.id, r.name]));
+  }
+
+  /**
+   * Relacoes de ativos do ITAM (ex.: monitor "Part of" PC).
+   * Docs: API publica v2 -> "Asset Relationships".
+   */
+  async getAssetRelationships() {
+    const data = await this.request('/v2/itam/asset-relationship');
+    if (Array.isArray(data)) return data;
+    return data?.results || data?.relationships || data?.relations || Object.values(data || {}).find(Array.isArray) || [];
+  }
+
+  /** Campos do dispositivo (inclui campos de ativo do ITAM, ex.: itamAssetSerialNumber). */
+  getDeviceCustomFields(deviceId) {
+    return this.request(`/v2/device/${deviceId}/custom-fields`);
   }
 }
 

@@ -162,29 +162,60 @@ class ZendeskClient {
 
     this.locationsByName = new Map(locations.map((l) => [norm(l.name), l.id]));
 
-    // Junta os campos do tipo + dos tipos "pai" (ex.: campos globais criados no tipo raiz).
-    const byId = new Map(types.map((t) => [t.id, t]));
-    const fieldCache = new Map();
-    const fieldsOf = async (id) => {
-      if (!fieldCache.has(id)) {
-        fieldCache.set(id, await this.listAll(`${ITAM}/asset_types/${id}/fields`, 'fields').catch(() => []));
-      }
-      return fieldCache.get(id);
-    };
+    this.types = types;
+    this.typesById = new Map(types.map((t) => [t.id, t]));
+    this.findType = findType;
+    this.fieldsByType = new Map();
+    this.peripheralType = findType(config.zendesk.peripheralAssetType);
+
     for (const t of [this.assetType, this.mobileAssetType].filter(Boolean)) {
-      const merged = new Map();
-      const chain = [];
-      for (let cur = t; cur && !chain.includes(cur.id); cur = byId.get(cur.parent_id)) chain.push(cur.id);
-      for (const id of chain.reverse()) {
-        for (const f of await fieldsOf(id)) if (f.active !== false && f.key) merged.set(f.key, f);
-      }
-      this.fieldsByType.set(t.id, merged);
+      const merged = await this.ensureFields(t.id);
       console.log(`[zendesk] campos disponiveis em ${t.name}: ${[...merged.keys()].join(', ')}`);
     }
-
     console.log(
       `[zendesk] tipo: ${this.assetType.name}${this.mobileAssetType ? ` | moveis: ${this.mobileAssetType.name}` : ''} | status na criacao: ${this.statusOnCreate.name} | locais: ${locations.length}`
     );
+  }
+
+  /**
+   * Campos de um tipo de ativo, somando os dos tipos "pai"
+   * (ex.: campos globais do tipo raiz + Hardware + Monitor).
+   */
+  async ensureFields(typeId) {
+    if (this.fieldsByType.has(typeId)) return this.fieldsByType.get(typeId);
+    const chain = [];
+    for (let cur = this.typesById.get(typeId); cur && !chain.includes(cur.id); cur = this.typesById.get(cur.parent_id)) {
+      chain.push(cur.id);
+    }
+    const merged = new Map();
+    for (const id of chain.reverse()) {
+      const fields = await this.listAll(`${ITAM}/asset_types/${id}/fields`, 'fields').catch(() => []);
+      for (const f of fields) if (f.active !== false && f.key) merged.set(f.key, f);
+    }
+    this.fieldsByType.set(typeId, merged);
+    return merged;
+  }
+
+  /**
+   * Tipo de ativo para um periferico, pelo nome da funcao no Ninja.
+   * Procura um tipo com o mesmo nome (ou traducao); senao usa
+   * ZENDESK_PERIPHERAL_ASSET_TYPE; senao o tipo principal.
+   */
+  typeForRole(roleName) {
+    const aliases = {
+      monitor: ['Monitor', 'Monitores'],
+      keyboard: ['Teclado', 'Keyboard'],
+      mouse: ['Mouse'],
+      headset: ['Headset', 'Fone de ouvido', 'Fone'],
+      webcam: ['Webcam', 'Câmera', 'Camera'],
+      'docking station': ['Dock', 'Docking Station', 'Docking'],
+    };
+    const key = norm(roleName);
+    for (const candidate of [roleName, ...(aliases[key] || [])]) {
+      const t = candidate && this.findType(candidate);
+      if (t) return t;
+    }
+    return this.peripheralType || this.assetType;
   }
 
   /** Converte o valor para o formato que o tipo do campo espera. */
@@ -221,8 +252,8 @@ class ZendeskClient {
    * Monta o payload final: separa campos padrao x personalizados, descarta chaves
    * que nao existem no tipo de ativo e converte os tipos.
    */
-  buildPayload(assetTypeId, data) {
-    const fields = this.fieldsByType.get(assetTypeId) || new Map();
+  async buildPayload(assetTypeId, data) {
+    const fields = await this.ensureFields(assetTypeId);
     const asset = {};
     const custom = {};
 
