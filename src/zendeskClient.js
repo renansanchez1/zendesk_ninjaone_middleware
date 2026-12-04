@@ -224,6 +224,13 @@ class ZendeskClient {
     const type = field.type;
     const options = field.custom_field_options || field.options || [];
 
+    // Vinculo com outro ativo: campo lookup recebe o ID do ativo; campo texto recebe o nome.
+    if (value && typeof value === 'object' && 'linkId' in value) {
+      if (type === 'lookup') return value.linkId || undefined;
+      if (type === 'multi_lookup') return value.linkId ? [value.linkId] : undefined;
+      return value.linkText || undefined;
+    }
+
     if (type === 'checkbox') return Boolean(value);
     if (type === 'integer') {
       const n = Math.round(Number(value));

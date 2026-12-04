@@ -3,7 +3,7 @@ import { ninja } from './ninjaClient.js';
 import { zendesk } from './zendeskClient.js';
 import { buildAssetData, indexLoggedOnByDevice, isMobile, userEmail } from './mapper.js';
 import { assignPatrimonio } from './patrimonio.js';
-import { buildParentMap, buildPeripheralData, isJunkPeripheral, isUnmanaged, readItamFields } from './peripherals.js';
+import { buildPeripheralLists, buildParentMap, buildPeripheralData, isJunkPeripheral, isUnmanaged, readItamFields } from './peripherals.js';
 
 let running = false;
 let loggedSample = false;
@@ -105,11 +105,15 @@ export async function runSync() {
 
     let created = 0, updated = 0, unchanged = 0, failed = 0;
     const resolved = new Map(); // deviceId -> { user_id, organization_id, location_id }
+    const zendeskIdByDevice = new Map(); // deviceId -> id do ativo na Zendesk
+    // Lista de perifericos de cada PC, ja com numero de patrimonio (campo "perifericos" do PC).
+    const peripheralLists = buildPeripheralLists(parentOf, byId, roles, patrimonio);
 
-    const upsert = async (typeId, data) => {
+    const upsert = async (typeId, data, deviceId) => {
       const current = existing.get(data.external_id);
       const payload = await zendesk.buildPayload(current?.asset_type_id || typeId, data);
       if (current) {
+        zendeskIdByDevice.set(deviceId, current.id);
         const changes = diff(current, payload);
         if (!Object.keys(changes).length) return unchanged++;
         if (config.sync.dryRun) console.log(`[dry-run] PATCH ${data.name}`, JSON.stringify(changes));
@@ -119,7 +123,10 @@ export async function runSync() {
       payload.asset_type_id = typeId;
       payload.status_id = zendesk.statusOnCreate.id;
       if (config.sync.dryRun) console.log(`[dry-run] POST ${data.name}`, JSON.stringify(payload));
-      else await zendesk.createAsset(payload);
+      else {
+        const res = await zendesk.createAsset(payload);
+        if (res?.asset?.id) zendeskIdByDevice.set(deviceId, res.asset.id);
+      }
       return created++;
     };
 
@@ -136,6 +143,7 @@ export async function runSync() {
         delete data._orgName;
         delete data._locationName;
         data.num_patrimonio = patrimonio.get(device.id) || null;
+        data.perifericos = peripheralLists.get(device.id) || null;
         resolved.set(device.id, {
           user_id: data.user_id,
           organization_id: data.organization_id,
@@ -143,7 +151,7 @@ export async function runSync() {
         });
 
         const typeId = isMobile(device) && zendesk.mobileAssetType ? zendesk.mobileAssetType.id : zendesk.assetType.id;
-        await upsert(typeId, data);
+        await upsert(typeId, data, device.id);
       } catch (err) {
         failed++;
         console.error(`[sync] falha no device ${device.id} (${device.systemName}): ${err.message}`);
@@ -165,8 +173,8 @@ export async function runSync() {
           roleName,
           parent,
           parentResolved: parent ? resolved.get(parent.id) : null,
+          parentZendeskId: parent ? zendeskIdByDevice.get(parent.id) : null,
           itam,
-          relation: link?.relation,
           ninjaBaseUrl: config.ninja.baseUrl,
         });
         data.num_patrimonio = patrimonio.get(device.id) || null;
@@ -175,7 +183,7 @@ export async function runSync() {
         }
         if (!data.location_id) data.location_id = zendesk.findLocationIdByName(locationMap.get(device.locationId));
 
-        await upsert(zendesk.typeForRole(roleName).id, data);
+        await upsert(zendesk.typeForRole(roleName).id, data, device.id);
       } catch (err) {
         failed++;
         console.error(`[sync] falha no periferico ${device.id} (${device.displayName}): ${err.message}`);

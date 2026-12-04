@@ -82,7 +82,7 @@ export function readItamFields(cf) {
 }
 
 /** Dados do ativo de um periferico, herdando usuario/organizacao/local do PC. */
-export function buildPeripheralData(device, { roleName, parent, parentResolved, itam, relation, ninjaBaseUrl }) {
+export function buildPeripheralData(device, { roleName, parent, parentResolved, parentZendeskId, itam, ninjaBaseUrl }) {
   const name = device.displayName || device.systemName || `periferico-${device.id}`;
   return {
     name,
@@ -99,5 +99,26 @@ export function buildPeripheralData(device, { roleName, parent, parentResolved, 
 
     // Vinculo com o PC (campos opcionais na Zendesk)
     connected_to: parent ? parent.displayName || parent.systemName : null,
+    // Campo "Vinculado ao PC" na Zendesk: lookup (aponta para o ativo do PC) ou texto (nome do PC).
+    ativo_vinculado: parent ? { linkId: parentZendeskId || null, linkText: parent.displayName || parent.systemName } : null,
   };
+}
+
+/**
+ * Texto com os perifericos de cada PC, para o campo "perifericos" do ativo do PC.
+ * Ex.: "MON-001 · DELL SE2222H (Monitor)"
+ */
+export function buildPeripheralLists(parentOf, byId, roles, patrimonio) {
+  const lists = new Map();
+  const entries = [...parentOf.entries()].sort((a, b) => a[0] - b[0]);
+  for (const [childId, { parentId }] of entries) {
+    const child = byId.get(childId);
+    if (!child) continue;
+    const tag = patrimonio.get(childId);
+    const role = roles.get(child.nodeRoleId);
+    const line = `${tag ? `${tag} · ` : ''}${child.displayName || child.systemName}${role ? ` (${role})` : ''}`;
+    if (!lists.has(parentId)) lists.set(parentId, []);
+    lists.get(parentId).push(line);
+  }
+  return new Map([...lists].map(([id, lines]) => [id, lines.join('\n')]));
 }
